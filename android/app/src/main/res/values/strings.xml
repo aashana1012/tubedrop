@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TubeDrop</string>
+    <string name="channel_name">Download engine</string>
+    <string name="channel_description">Shows that TubeDrop is ready or downloading.</string>
+</resources>

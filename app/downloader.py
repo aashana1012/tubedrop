@@ -12,6 +12,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 import yt_dlp
@@ -19,12 +20,16 @@ from yt_dlp.postprocessor import EmbedThumbnailPP, FFmpegThumbnailsConvertorPP
 from yt_dlp.utils import DownloadCancelled, PostProcessingError, sanitize_filename
 
 from .instagram import is_instagram
+from .instagram import is_media_url as is_instagram_media
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+# The Android app sets these, because on a phone the code, the saved data and the
+# downloads each live in a different place. On a PC they all sit next to the project.
+DATA_DIR = Path(os.environ.get("TUBEDROP_DATA_DIR") or BASE_DIR / "data")
 SETTINGS_FILE = DATA_DIR / "settings.json"
 HISTORY_FILE = DATA_DIR / "history.json"
-DEFAULT_DOWNLOAD_DIR = BASE_DIR / "downloads"
+FIXED_DOWNLOAD_DIR = os.environ.get("TUBEDROP_DOWNLOAD_DIR") or None
+DEFAULT_DOWNLOAD_DIR = Path(FIXED_DOWNLOAD_DIR or BASE_DIR / "downloads")
 
 AUDIO_QUALITIES = ("320", "256", "192", "128")
 VIDEO_QUALITIES = ("best", "4320", "2160", "1440", "1080", "720", "480", "360")
@@ -33,6 +38,10 @@ AUDIO_EXTENSIONS = {".mp3", ".m4a", ".opus"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
 LIBRARY_EXTENSIONS = MEDIA_EXTENSIONS | IMAGE_EXTENSIONS
 INSTAGRAM_FOLDER = "Instagram"
+COVERS_FOLDER = "Covers"
+# Cover images are only fetched from these image servers (YouTube, Google, Instagram).
+COVER_HOST_SUFFIXES = (".ytimg.com", ".ggpht.com", ".googleusercontent.com", ".cdninstagram.com", ".fbcdn.net")
+NO_COVER = "No cover image is available for this video."
 HISTORY_LIMIT = 300
 DIRECT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TubeDrop"
 EXPIRED_LINK = "This Instagram link has expired. Fetch the post again, then download it."
@@ -58,6 +67,16 @@ POSTPROCESSOR_LABELS = {
 }
 
 
+MAX_AUTO_RETRIES = 2
+_TRANSIENT_SIGNS = ("http error 403", "timed out", "connection reset", "connection aborted", "incompleteread")
+
+
+def is_transient(exc: BaseException | str) -> bool:
+    """True for failures that usually pass on a second try, such as YouTube refusing one request."""
+    text = str(exc).lower()
+    return any(sign in text for sign in _TRANSIENT_SIGNS)
+
+
 def clean_error(exc: BaseException | str) -> str:
     text = _ANSI.sub("", str(exc)).strip()
     text = re.sub(r"^ERROR:\s*", "", text)
@@ -66,12 +85,66 @@ def clean_error(exc: BaseException | str) -> str:
 
 
 def find_ffmpeg() -> str | None:
-    """Return the folder holding ffmpeg, or None if it cannot be found."""
+    """Where ffmpeg is, in the form yt-dlp wants: its folder on a PC, the program itself on Android."""
+    override = os.environ.get("TUBEDROP_FFMPEG")
+    if override:
+        return override if Path(override).exists() else None
     local = BASE_DIR / "bin" / "ffmpeg.exe"
     if local.exists():
         return str(local.parent)
     found = shutil.which("ffmpeg")
     return str(Path(found).parent) if found else None
+
+
+def ffmpeg_binary() -> str | None:
+    """Full path of the ffmpeg program, for running it directly."""
+    location = find_ffmpeg()
+    if not location:
+        return None
+    path = Path(location)
+    return str(path if path.is_file() else path / "ffmpeg")
+
+
+def _js_runtimes() -> dict[str, dict[str, str]]:
+    """JavaScript engines yt-dlp may use for YouTube. A phone has only the bundled QuickJS."""
+    runtimes: dict[str, dict[str, str]] = {"deno": {}, "node": {}}
+    quickjs = os.environ.get("TUBEDROP_QUICKJS")
+    if quickjs and Path(quickjs).exists():
+        runtimes["quickjs"] = {"path": quickjs}
+    return runtimes
+
+
+class _MissingMedia(RuntimeError):
+    """The server says this file does not exist (404 or 410)."""
+
+
+def prepare_cover_items(raw_items: list[Any]) -> list[dict[str, Any]]:
+    """Check cover image requests from the dashboard: known image servers only, tidy names."""
+    items = []
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            raise ValueError("The download request was not valid.")
+        cover = str(raw.get("media_url") or "")
+        if not is_cover_url(cover):
+            raise ValueError("That is not a cover image link. Fetch the video again.")
+        page = str(raw.get("url") or "").strip()
+        if not page.lower().startswith(("http://", "https://")) or len(page) > 2000:
+            raise ValueError("Please paste a full link starting with https://")
+        title = str(raw.get("title") or "") or None
+        items.append({
+            "source": "instagram" if is_instagram_media(cover) else "youtube",
+            "kind": "cover",
+            "url": page,
+            "media_url": cover,
+            "media_ext": "jpg",
+            "file_stem": str(raw.get("file_stem") or title or "cover")[:200],
+            "title": title,
+            "uploader": raw.get("uploader"),
+            "thumbnail": cover,
+        })
+    if not items:
+        raise ValueError("Nothing was selected.")
+    return items
 
 
 class _SafeThumbnailsConvertor(FFmpegThumbnailsConvertorPP):
@@ -141,6 +214,8 @@ class Settings:
             self.data.update({k: v for k, v in saved.items() if k in self.DEFAULTS})
         except (OSError, ValueError):
             pass
+        if FIXED_DOWNLOAD_DIR:
+            self.data["download_dir"] = FIXED_DOWNLOAD_DIR
         self.download_dir.mkdir(parents=True, exist_ok=True)
 
     @property
@@ -176,6 +251,8 @@ class Settings:
             if "instagram_cookies" in changes:
                 raw = str(changes["instagram_cookies"] or "")
                 self.data["instagram_cookies"] = self._check_cookies_file(raw) if raw.strip() else ""
+            if "download_dir" in changes and FIXED_DOWNLOAD_DIR:
+                raise ValueError("The download folder cannot be changed on this device.")
             if "download_dir" in changes:
                 path = Path(str(changes["download_dir"]).strip().strip('"'))
                 if not path.is_absolute():
@@ -201,7 +278,7 @@ def _base_opts(cookiefile: Path | None = None) -> dict[str, Any]:
         "noprogress": True,
         "logger": _QuietLogger(),
         "windowsfilenames": True,
-        "js_runtimes": {"deno": {}, "node": {}},
+        "js_runtimes": _js_runtimes(),
         "retries": 5,
         "fragment_retries": 5,
         "socket_timeout": 30,
@@ -223,6 +300,159 @@ def _thumb(entry: dict[str, Any]) -> str | None:
     if entry.get("id") and (entry.get("ie_key") or entry.get("extractor_key") or "").lower() == "youtube":
         return f"https://i.ytimg.com/vi/{entry['id']}/mqdefault.jpg"
     return None
+
+
+# --------------------------------------------------------------------------- details and covers
+
+_HASHTAG = re.compile(r"(?<![\w#&/])#(\w+)")
+_MENTION = re.compile(r"(?<![\w.@/])@([A-Za-z0-9_](?:[A-Za-z0-9._]{0,28}[A-Za-z0-9_])?)")
+
+
+def _unique(values: list[str]) -> list[str]:
+    """Drop repeats, ignoring case, while keeping the original order."""
+    seen: set[str] = set()
+    result = []
+    for value in values:
+        key = value.lower()
+        if value and key not in seen:
+            seen.add(key)
+            result.append(value)
+    return result
+
+
+def find_hashtags(text: str) -> list[str]:
+    return _unique(["#" + tag for tag in _HASHTAG.findall(text or "")])
+
+
+def find_mentions(text: str) -> list[str]:
+    return _unique(["@" + name for name in _MENTION.findall(text or "")])
+
+
+def is_cover_url(url: str) -> bool:
+    """True for an https link to a YouTube, Google or Instagram image server."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme == "https" and (parts.hostname or "").lower().endswith(COVER_HOST_SUFFIXES)
+
+
+def _is_youtube(info: dict[str, Any]) -> bool:
+    return (info.get("extractor_key") or info.get("ie_key") or "").lower() == "youtube"
+
+
+def best_cover(info: dict[str, Any]) -> str | None:
+    """The largest cover image for a video, or None if it cannot be downloaded."""
+    if _is_youtube(info) and info.get("id"):
+        # The full-size image. Older videos lack it; the download then steps down to smaller sizes.
+        return f"https://i.ytimg.com/vi/{info['id']}/maxresdefault.jpg"
+    thumbs = [t for t in info.get("thumbnails") or [] if t.get("url")]
+    if thumbs:
+        # Prefer the largest known size; yt-dlp lists unknown sizes from worst to best.
+        _, _, best = max(((t.get("width") or 0) * (t.get("height") or 0), n, t) for n, t in enumerate(thumbs))
+        url = best["url"]
+    else:
+        url = info.get("thumbnail") or ""
+    return url if is_cover_url(url) else None
+
+
+def cover_candidates(url: str) -> list[str]:
+    """Sizes to try for a YouTube cover, largest first. Other links are tried as they are."""
+    match = re.fullmatch(r"https://i\.ytimg\.com/vi(?:_webp)?/([\w-]{6,20})/maxresdefault\.(?:jpg|webp)", url)
+    if not match:
+        return [url]
+    video = match.group(1)
+    return [f"https://i.ytimg.com/vi/{video}/{size}.jpg" for size in ("maxresdefault", "sddefault", "hqdefault")]
+
+
+def _count(value: Any) -> str | None:
+    return f"{int(value):,}" if isinstance(value, (int, float)) and value >= 0 else None
+
+
+def _clock(seconds: Any) -> str | None:
+    if not isinstance(seconds, (int, float)) or seconds <= 0:
+        return None
+    total = int(round(seconds))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def _day(info: dict[str, Any], key: str = "upload_date") -> str | None:
+    raw = str(info.get(key) or "")
+    if re.fullmatch(r"\d{8}", raw):
+        return f"{raw[:4]}-{raw[4:6]}-{raw[6:]}"
+    if isinstance(info.get("timestamp"), (int, float)):
+        return time.strftime("%Y-%m-%d", time.gmtime(info["timestamp"]))
+    return None
+
+
+def facts(*rows: tuple[str, Any] | tuple[str, Any, str | None]) -> list[dict[str, str]]:
+    """Label and value pairs for the details panel. Empty values are left out."""
+    result = []
+    for row in rows:
+        label, value = row[0], row[1]
+        link = row[2] if len(row) > 2 else None
+        if value in (None, "", [], 0):
+            continue
+        entry = {"label": label, "value": ", ".join(value) if isinstance(value, list) else str(value)}
+        if link and str(link).startswith(("https://", "http://")):
+            entry["link"] = str(link)
+        result.append(entry)
+    return result
+
+
+def video_details(info: dict[str, Any]) -> dict[str, Any]:
+    """Everything about a single video that is worth reading or copying."""
+    text = (info.get("description") or "").strip()
+    live = {"is_live": "Live now", "was_live": "Past live stream", "is_upcoming": "Upcoming"}.get(info.get("live_status") or "")
+    age = info.get("age_limit")
+    return {
+        "text_label": "Description",
+        "text": text,
+        "tags": _unique([str(t) for t in info.get("tags") or [] if t]),
+        "hashtags": find_hashtags(text),
+        "mentions": [],
+        "chapters": [
+            {"start": c.get("start_time") or 0, "title": c["title"]}
+            for c in info.get("chapters") or [] if c.get("title")
+        ],
+        "facts": facts(
+            ("Channel", info.get("channel") or info.get("uploader"), info.get("channel_url") or info.get("uploader_url")),
+            ("Subscribers", _count(info.get("channel_follower_count"))),
+            ("Published", _day(info)),
+            ("Duration", _clock(info.get("duration"))),
+            ("Views", _count(info.get("view_count"))),
+            ("Likes", _count(info.get("like_count"))),
+            ("Comments", _count(info.get("comment_count"))),
+            ("Category", info.get("categories") or None),
+            ("Language", info.get("language")),
+            ("Age limit", f"{age}+" if isinstance(age, int) and age > 0 else None),
+            ("Type", live),
+            ("Video ID", info.get("id")),
+            ("Link", info.get("webpage_url"), info.get("webpage_url")),
+        ),
+    }
+
+
+def playlist_details(info: dict[str, Any], count: int) -> dict[str, Any]:
+    text = (info.get("description") or "").strip()
+    return {
+        "text_label": "Description",
+        "text": text,
+        "tags": _unique([str(t) for t in info.get("tags") or [] if t]),
+        "hashtags": find_hashtags(text),
+        "mentions": [],
+        "chapters": [],
+        "facts": facts(
+            ("Channel", info.get("channel") or info.get("uploader"), info.get("channel_url") or info.get("uploader_url")),
+            ("Videos", _count(count)),
+            ("Views", _count(info.get("view_count"))),
+            ("Last updated", _day(info, "modified_date")),
+            ("Playlist ID", info.get("id")),
+            ("Link", info.get("webpage_url"), info.get("webpage_url")),
+        ),
+    }
 
 
 def analyze(url: str, noplaylist: bool = False, cookiefile: Path | None = None) -> dict[str, Any]:
@@ -259,6 +489,7 @@ def analyze(url: str, noplaylist: bool = False, cookiefile: Path | None = None) 
                 "duration": entry.get("duration"),
                 "uploader": entry.get("uploader") or entry.get("channel"),
                 "thumbnail": _thumb(entry),
+                "cover_url": best_cover(entry),
                 "unavailable": title in ("[Private video]", "[Deleted video]"),
             })
         return {
@@ -268,6 +499,7 @@ def analyze(url: str, noplaylist: bool = False, cookiefile: Path | None = None) 
             "url": info.get("webpage_url") or url,
             "count": len(entries),
             "entries": entries,
+            "details": playlist_details(info, len(entries)),
         }
 
     heights = sorted(
@@ -282,8 +514,10 @@ def analyze(url: str, noplaylist: bool = False, cookiefile: Path | None = None) 
         "uploader": info.get("uploader") or info.get("channel"),
         "duration": info.get("duration"),
         "thumbnail": _thumb(info),
+        "cover_url": best_cover(info),
         "view_count": info.get("view_count"),
         "heights": heights,
+        "details": video_details(info),
     }
 
 
@@ -305,7 +539,7 @@ class Job:
     index_pad: int = 2
     # Instagram items are saved straight from a media link instead of through yt-dlp.
     source: str = "youtube"          # "youtube" | "instagram"
-    kind: str = "video"              # "video" | "photo"
+    kind: str = "video"              # "video" | "photo" | "cover"
     media_url: str | None = None
     media_ext: str | None = None
     file_stem: str | None = None
@@ -322,6 +556,7 @@ class Job:
     skipped: bool = False
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
+    attempts: int = 0                # automatic retries used so far; not saved to history
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
     PUBLIC = (
@@ -451,6 +686,7 @@ class JobManager:
             job = self.jobs.get(job_id)
             if not job or job.status not in ("error", "cancelled"):
                 return False
+            job.attempts = 0
             self._reset(job)
         self._pump()
         return True
@@ -459,6 +695,7 @@ class JobManager:
         with self.lock:
             failed = [j for j in self.jobs.values() if j.status == "error"]
             for job in failed:
+                job.attempts = 0
                 self._reset(job)
         self._pump()
         return len(failed)
@@ -508,7 +745,7 @@ class JobManager:
 
     def _worker(self, job: Job) -> None:
         try:
-            if job.source == "instagram" and job.media_url:
+            if job.media_url:   # Instagram media and cover images are plain file downloads
                 self._run_direct(job)
             else:
                 self._run(job)
@@ -517,6 +754,11 @@ class JobManager:
         except Exception as exc:
             if job.cancel.is_set():
                 self._finish(job, "cancelled", "Cancelled")
+            elif job.attempts < MAX_AUTO_RETRIES and is_transient(exc):
+                # Put it back in the queue. A fresh lookup usually gets past a refusal like this.
+                job.attempts += 1
+                self._reset(job)
+                job.stage = "Retrying after a network refusal"
             else:
                 self._finish(job, "error", "Failed", clean_error(exc))
         finally:
@@ -538,7 +780,7 @@ class JobManager:
         prefix = f"{job.index:0{job.index_pad or 2}d} - " if job.index else ""
         # Videos carry their resolution in the name, so a 720p and a 4K copy can sit side by side.
         name = "%(title).180B.%(ext)s" if job.mode == "audio" else "%(title).180B [%(height)sp].%(ext)s"
-        template = str(folder).replace("%", "%%") + "\\" + prefix + name
+        template = str(folder).replace("%", "%%") + os.sep + prefix + name
 
         cookies = self.settings.instagram_cookies if is_instagram(job.url) else None
         opts = _base_opts(cookies) | {
@@ -649,6 +891,10 @@ class JobManager:
         except DownloadCancelled:
             self._cleanup_partials(streams, target)
             raise
+        except Exception:
+            # Keep partly downloaded media so a retry can resume, but not the loose cover image.
+            self._remove_cover_images(target)
+            raise
 
         downloads = (result or {}).get("requested_downloads") or []
         final = Path(downloads[0]["filepath"]) if downloads and downloads[0].get("filepath") else target
@@ -658,14 +904,35 @@ class JobManager:
         job.progress = 100.0
         self._finish(job, "done", "Completed without cover art" if cover_problems else "Completed")
 
-    # ---- Instagram: save a photo or video straight from its media link
+    @staticmethod
+    def _remove_cover_images(target: Path | None) -> None:
+        """Delete the cover image yt-dlp fetched for a download that then failed."""
+        if target is None:
+            return
+        for extension in (".jpg", ".jpeg", ".png", ".webp"):
+            try:
+                target.with_suffix(extension).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    # ---- Instagram media and cover images: save a file straight from its link
+
+    def _direct_folder(self, job: Job) -> Path:
+        name = lambda text, fallback: sanitize_filename(text or fallback, restricted=False).strip(" .") or fallback  # noqa: E731
+        if job.kind == "cover" and job.source != "instagram":
+            folder = self.settings.download_dir / COVERS_FOLDER
+            return folder / name(job.playlist_title, "Playlist") if job.playlist_title else folder
+        return self.settings.download_dir / INSTAGRAM_FOLDER / name(job.uploader, "instagram")
 
     def _run_direct(self, job: Job) -> None:
-        owner = sanitize_filename(job.uploader or "instagram", restricted=False).strip(" .") or "instagram"
-        folder = self.settings.download_dir / INSTAGRAM_FOLDER / owner
+        folder = self._direct_folder(job)
         folder.mkdir(parents=True, exist_ok=True)
-        stem = sanitize_filename(job.file_stem or job.id, restricted=False).strip(" .") or job.id
-        source_ext = "." + (job.media_ext or ("jpg" if job.kind == "photo" else "mp4")).lstrip(".")
+        stem = sanitize_filename(job.file_stem or job.id, restricted=False).strip(" .")[:180].strip(" .") or job.id
+        is_cover = job.kind == "cover"
+        if is_cover:
+            source_ext = ".jpg"   # covers are always saved as JPG, which every app can open
+        else:
+            source_ext = "." + (job.media_ext or ("jpg" if job.kind == "photo" else "mp4")).lstrip(".")
         wants_audio = job.kind == "video" and job.mode == "audio"
         target = folder / (stem + (".mp3" if wants_audio else source_ext))
 
@@ -679,11 +946,15 @@ class JobManager:
 
         part = folder / (stem + source_ext + ".part")
         try:
-            self._fetch(job, part)
-            if wants_audio:
-                self._to_mp3(job, part, target)
+            if is_cover:
+                self._fetch_cover(job, part)
+                self._to_jpeg(job, part, target)
             else:
-                os.replace(part, target)
+                self._fetch(job, part)
+                if wants_audio:
+                    self._to_mp3(job, part, target)
+                else:
+                    os.replace(part, target)
         finally:
             try:
                 part.unlink(missing_ok=True)
@@ -694,21 +965,63 @@ class JobManager:
         job.progress = 100.0
         self._finish(job, "done", "Completed")
 
-    def _fetch(self, job: Job, destination: Path) -> None:
+    def _fetch_cover(self, job: Job, destination: Path) -> None:
+        """Download a cover, stepping down to smaller YouTube sizes when the largest does not exist."""
+        for url in cover_candidates(str(job.media_url)):
+            try:
+                self._fetch(job, destination, url)
+                return
+            except _MissingMedia:
+                continue
+        raise RuntimeError(EXPIRED_LINK if job.source == "instagram" else NO_COVER)
+
+    def _to_jpeg(self, job: Job, source: Path, target: Path) -> None:
+        """Keep a JPEG as it is. Convert WebP, PNG or GIF covers to JPEG with ffmpeg."""
+        with open(source, "rb") as handle:
+            head = handle.read(12)
+        if head.startswith(b"\xff\xd8\xff"):
+            os.replace(source, target)
+            return
+        is_image = head.startswith((b"\x89PNG", b"GIF8")) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+        if not is_image:
+            raise RuntimeError("That link did not return an image. Fetch the video again.")
+        binary = ffmpeg_binary()
+        if not binary:
+            raise RuntimeError("ffmpeg is needed to convert this cover image to JPG.")
+        job.status, job.stage = "processing", "Converting to JPG"
+        temp = target.with_name(target.stem + ".tmp.jpg")
+        try:
+            result = subprocess.run(
+                [binary, "-y", "-loglevel", "error", "-i", str(source), "-frames:v", "1", "-q:v", "2", str(temp)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if result.returncode != 0 or not temp.is_file():
+                raise RuntimeError("Converting the cover image to JPG failed.")
+            os.replace(temp, target)
+        finally:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _fetch(self, job: Job, destination: Path, url: str | None = None) -> None:
         """Stream a media link to disk, reporting progress and honouring cancel."""
         job.status, job.stage = "downloading", "Downloading"
         try:
             response = requests.get(
-                str(job.media_url), stream=True, timeout=(15, 60),
+                str(url or job.media_url), stream=True, timeout=(15, 60),
                 headers={"User-Agent": DIRECT_USER_AGENT},
             )
         except requests.RequestException as exc:
-            raise RuntimeError("Could not reach Instagram's media server. Check your connection.") from exc
+            raise RuntimeError("Could not reach the media server. Check your connection.") from exc
         with response:
-            if response.status_code in (401, 403, 404, 410):
+            if response.status_code in (404, 410):
+                raise _MissingMedia(EXPIRED_LINK)
+            if response.status_code in (401, 403):
                 raise RuntimeError(EXPIRED_LINK)
             if response.status_code >= 400:
-                raise RuntimeError(f"Instagram's media server answered with error {response.status_code}.")
+                raise RuntimeError(f"The media server answered with error {response.status_code}.")
             total = int(response.headers.get("content-length") or 0)
             job.total_bytes = total
             started = time.monotonic()
@@ -729,7 +1042,7 @@ class JobManager:
             except requests.RequestException as exc:
                 raise RuntimeError("The download was interrupted. Try again.") from exc
         if done == 0:
-            raise RuntimeError("Instagram sent an empty file. Fetch the post again, then download it.")
+            raise RuntimeError("The media server sent an empty file. Fetch the link again, then download it.")
         job.total_bytes = job.total_bytes or done
 
     def _to_mp3(self, job: Job, source: Path, target: Path) -> None:
@@ -737,7 +1050,7 @@ class JobManager:
         job.status, job.stage = "processing", "Converting to MP3"
         job.speed = job.eta = None
         bitrate = job.quality if job.quality in AUDIO_QUALITIES else "320"
-        ffmpeg = str(Path(find_ffmpeg() or "") / "ffmpeg")
+        ffmpeg = ffmpeg_binary() or "ffmpeg"
         temp = target.with_name(target.stem + ".tmp.mp3")
         command = [ffmpeg, "-y", "-loglevel", "error", "-i", str(source),
                    "-vn", "-c:a", "libmp3lame", "-b:a", f"{bitrate}k"]
@@ -808,7 +1121,7 @@ def list_library(root: Path) -> list[dict[str, Any]]:
             continue
         rel = path.relative_to(root)
         # Images only count inside the Instagram folder; elsewhere they are yt-dlp's temporary cover art.
-        if suffix in IMAGE_EXTENSIONS and rel.parts[0] != INSTAGRAM_FOLDER:
+        if suffix in IMAGE_EXTENSIONS and rel.parts[0] not in (INSTAGRAM_FOLDER, COVERS_FOLDER):
             continue
         try:
             stat = path.stat()

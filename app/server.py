@@ -65,11 +65,11 @@ class DownloadItem(BaseModel):
 
 class DownloadRequest(BaseModel):
     items: list[DownloadItem] = Field(min_length=1, max_length=5000)
-    mode: Literal["audio", "video"]
+    mode: Literal["audio", "video", "image"]
     quality: str
     playlist_title: str | None = None
     number_files: bool = False
-    source: Literal["youtube", "instagram"] = "youtube"
+    source: Literal["youtube", "instagram", "cover"] = "youtube"
 
 
 class SettingsUpdate(BaseModel):
@@ -167,6 +167,15 @@ def _instagram_items(body: DownloadRequest) -> list[dict]:
 
 @app.post("/api/download")
 def download(body: DownloadRequest):
+    if body.source == "cover":
+        try:
+            items = dl.prepare_cover_items([item.model_dump() for item in body.items])
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        ids = manager.add(items, "image", "best", body.playlist_title)
+        return {"queued": len(ids), "ids": ids}
+    if body.mode == "image":
+        raise HTTPException(400, "Only cover images can be saved as images.")
     if body.source == "instagram":
         if body.mode == "audio" and body.quality not in dl.AUDIO_QUALITIES:
             raise HTTPException(400, "Unsupported quality option.")

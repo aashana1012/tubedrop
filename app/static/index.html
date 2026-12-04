@@ -64,11 +64,13 @@
         </div>
       </header>
 
+      <div class="banner" id="engineBanner" hidden></div>
+
       <div class="stats">
         <div class="stat"><span class="stat-label">Downloading now</span><strong id="statActive">0</strong><span class="stat-sub" id="statQueued">0 waiting</span></div>
         <div class="stat"><span class="stat-label">Completed</span><strong id="statDone">0</strong><span class="stat-sub" id="statFailed">0 failed</span></div>
         <div class="stat"><span class="stat-label">Library files</span><strong id="statFiles">0</strong><span class="stat-sub" id="statSplit">0 audio · 0 video</span></div>
-        <div class="stat"><span class="stat-label">Library size</span><strong id="statSize">0 MB</strong><span class="stat-sub">on this PC</span></div>
+        <div class="stat"><span class="stat-label">Library size</span><strong id="statSize">0 MB</strong><span class="stat-sub" id="statWhere">on this PC</span></div>
       </div>
 
       <div class="card hero">
@@ -168,8 +170,8 @@
           </div>
           <div class="setting-control folder-control">
             <input id="setDir" type="text" spellcheck="false">
-            <button class="ghost-btn" id="browseBtn">Browse…</button>
-            <button class="primary-btn small" id="saveDirBtn">Save</button>
+            <button class="ghost-btn desktop-only" id="browseBtn">Browse…</button>
+            <button class="primary-btn small desktop-only" id="saveDirBtn">Save</button>
           </div>
         </div>
 
@@ -216,6 +218,7 @@
             <button class="ghost-btn" id="igHelpBtn">How?</button>
             <button class="ghost-btn" id="igRemoveBtn" hidden>Remove</button>
             <button class="primary-btn small" id="igChooseBtn">Choose cookies file…</button>
+            <input type="file" id="igFile" accept=".txt,text/plain" hidden>
           </div>
         </div>
         <div class="setting-help" id="igHelp" hidden>
@@ -234,7 +237,18 @@
             <span id="engineDetail">Checking…</span>
           </div>
           <div class="setting-control">
-            <span class="muted small-text">If downloads start failing, run <code>update.bat</code> and restart.</span>
+            <span class="muted small-text desktop-only">If downloads start failing, run <code>update.bat</code> and restart.</span>
+            <button class="ghost-btn android-only" id="engineUpdateBtn">Update engine</button>
+          </div>
+        </div>
+
+        <div class="setting">
+          <div class="setting-info">
+            <strong>Dark mode</strong>
+            <span>Switch between the dark and light look.</span>
+          </div>
+          <div class="setting-control">
+            <label class="switch"><input type="checkbox" id="setDark"><i></i></label>
           </div>
         </div>
       </div>

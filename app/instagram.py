@@ -224,6 +224,8 @@ def build_result(kind: str, source_url: str, messages: list[Any], fallback_usern
             "kind": "video" if is_video else "photo",
             "media_url": url,
             "preview_url": preview,
+            # A video's still image. A photo is its own image, so it has no separate cover.
+            "cover_url": preview if is_video else None,
             "ext": extension,
             "width": meta.get("width") or None,
             "height": meta.get("height") or None,
@@ -233,6 +235,8 @@ def build_result(kind: str, source_url: str, messages: list[Any], fallback_usern
 
     label = KIND_LABELS[kind]
     title = f"{label} by @{username}" if kind != "avatar" else f"@{username}"
+    post = next((m[1] for m in messages if isinstance(m, list) and len(m) >= 2 and m[0] == MESSAGE_DIRECTORY
+                 and isinstance(m[1], dict)), None) or (files[0][2] if files else {})
     return {
         "type": "instagram",
         "kind": kind,
@@ -246,6 +250,52 @@ def build_result(kind: str, source_url: str, messages: list[Any], fallback_usern
         "photo_count": sum(1 for i in items if i["kind"] == "photo"),
         "video_count": sum(1 for i in items if i["kind"] == "video"),
         "items": items,
+        "details": post_details(kind, username, fullname, caption, post, [m for _, _, m in files], source_url),
+    }
+
+
+def _names(people: Any) -> list[str]:
+    """'@name' for each tagged or collaborating account gallery-dl reports."""
+    names = []
+    for person in people if isinstance(people, list) else []:
+        name = person.get("username") if isinstance(person, dict) else person
+        if isinstance(name, str) and name:
+            names.append("@" + name.lstrip("@"))
+    return names
+
+
+def post_details(kind: str, username: str, fullname: str | None, caption: str, post: dict[str, Any],
+                 files: list[dict[str, Any]], source_url: str) -> dict[str, Any]:
+    """Caption, hashtags and post facts, in the same shape the dashboard uses for YouTube."""
+    from .downloader import _count, _unique, facts, find_hashtags, find_mentions  # avoids a circular import
+
+    text = (caption or "").strip()
+    tagged = _unique([n for meta in files for n in _names(meta.get("tagged_users"))])
+    hashtags = _unique([t if t.startswith("#") else "#" + t for t in post.get("tags") or [] if isinstance(t, str)]
+                       + find_hashtags(text))
+    posted = str(post.get("post_date") or post.get("date") or "")[:16] or None
+    likes = post.get("likes")
+    link = post.get("post_url") or source_url
+    return {
+        "text_label": "Caption",
+        "text": text,
+        "tags": [],
+        "hashtags": hashtags,
+        "mentions": find_mentions(text),
+        "chapters": [],
+        "facts": facts(
+            ("Account", f"@{username}", f"https://www.instagram.com/{username}/"),
+            ("Name", fullname),
+            ("Posted", posted if kind != "avatar" else None),
+            ("Likes", _count(likes) if isinstance(likes, int) and likes > 0 else None),
+            ("Location", post.get("location_name"), post.get("location_url")),
+            ("Collaborators", _names(post.get("coauthors")) or None),
+            ("Tagged", tagged or None),
+            ("Highlight", post.get("highlight_title")),
+            ("Expires", str(post.get("expires") or "")[:16] or None if kind == "story" else None),
+            ("Shortcode", post.get("post_shortcode") if kind in ("post", "reel") else None),
+            ("Link", link, link),
+        ),
     }
 
 

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Folders whose files may be handed to other apps with "Open with". -->
+<paths>
+    <external-path name="shared" path="." />
+    <external-files-path name="appfiles" path="." />
+</paths>

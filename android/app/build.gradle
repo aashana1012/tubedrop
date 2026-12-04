@@ -1,0 +1,63 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.tubedrop.app'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.tubedrop.app'
+        minSdk 26
+        // 34 on purpose: 35 forces the page to draw underneath the status and navigation bars.
+        targetSdk 34
+        versionCode 2
+        versionName '1.1'
+
+        // The bundled Python and ffmpeg are shipped for 64-bit ARM, which is what phones use.
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Signed with this PC's debug key so the APK installs without setting up a keystore.
+            // Updates must be built on the same PC, or the app has to be uninstalled first.
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            // Python and ffmpeg are programs stored as native libraries. They only run if
+            // Android unpacks them to disk, which this setting asks for.
+            useLegacyPackaging true
+            // Only 64-bit ARM is shipped (see abiFilters). Dropping the other copies when the libraries
+            // are merged, not just when the APK is packed, saves several hundred MB of disk during a build.
+            excludes += ['**/armeabi-v7a/**', '**/x86/**', '**/x86_64/**']
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+dependencies {
+    // Keeps every Kotlin library the dependencies pull in on one version, avoiding duplicate classes.
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:2.2.20')
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'androidx.core:core-ktx:1.17.0'
+
+    // Python 3.12, QuickJS and ffmpeg built for Android.
+    implementation 'io.github.junkfood02.youtubedl-android:library:0.18.1'
+    implementation 'io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1'
+}

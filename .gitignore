@@ -7,3 +7,14 @@ __pycache__/
 
 # Login cookies are as sensitive as a password. Never commit them.
 *cookies*.txt
+
+# Android build: generated or machine-specific files
+android/.gradle/
+android/.dev/
+android/.payload/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/payload.zip
+android/app/src/main/assets/payload.version
+*.apk

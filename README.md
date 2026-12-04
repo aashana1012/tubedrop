@@ -17,6 +17,10 @@ The first run sets up its own Python environment, which takes about a minute.
 - **MP3 audio** at 320, 256, 192 or 128 kbps, with the title, artist and cover art written into the file.
 - **MP4 video** from 360p up to 4K. It always picks the sharpest version within your limit and prefers H.264 so files play everywhere.
 - **Live queue** with progress, speed and time left. Cancel, retry or clear items at any time.
+- **Details** for every video, playlist and Instagram post: the full description or caption, tags, hashtags,
+  mentions, chapters, channel, date, views, likes and more. Each part has a Copy button, plus Copy everything.
+- **Cover images.** The Cover image button saves the video's thumbnail as a JPG at the largest size available.
+  It works for single videos, the selected videos of a playlist, and Instagram videos.
 - **Library** to search, play, reveal in Explorer or delete what you have downloaded. Deleted files go to the Recycle Bin.
 - **Settings** for the download folder, how many downloads run at once, and tagging.
 
@@ -51,6 +55,31 @@ folder if you share the project, and note that Instagram may limit accounts that
 Media links from Instagram expire after a few hours. If a queued item says its link has expired,
 fetch the post again.
 
+## Android app
+
+The `android` folder builds TubeDrop as a phone app. It shows the same dashboard and runs the
+same Python engine on the phone itself, so no PC is needed once it is installed.
+
+- **Share to TubeDrop.** In YouTube or Instagram, press Share and pick TubeDrop. The link is fetched for you.
+- **Files** save to the phone's `Download/TubeDrop` folder and appear in music and gallery apps.
+- **Background downloads.** A notification keeps downloads going while you use other apps.
+- **Update engine.** A button in Settings fetches the newest yt-dlp when YouTube changes.
+- **Requirements.** Android 8 or newer, on a 64-bit phone.
+
+To build it on a PC with Java 17 and the Android SDK:
+
+```
+python android/build_payload.py
+cd android
+gradle :app:assembleRelease
+```
+
+The APK lands in `android/app/build/outputs/apk/release`. Run `build_payload.py` again whenever the
+Python code or the dashboard changes. The APK is signed with the building PC's debug key, so
+updates must be built on the same PC, or the app has to be uninstalled first.
+
+`python android/dev_server.py` runs the phone's server on a PC in phone mode, for testing without a phone.
+
 ## Where files go
 
 Inside the download folder (default: `downloads` next to this file):
@@ -61,7 +90,9 @@ downloads/
   Music/<playlist name>/     playlist MP3s, numbered in playlist order
   Videos/                    single MP4s, e.g. "Title [1080p].mp4"
   Videos/<playlist name>/    playlist MP4s
-  Instagram/<username>/      photos, videos and MP3s from that account
+  Instagram/<username>/      photos, videos, MP3s and covers from that account
+  Covers/                    YouTube cover images, e.g. "Title [video id].jpg"
+  Covers/<playlist name>/    cover images from a playlist
 ```
 
 A file that already exists is skipped, so re-running a playlist only fetches what is new.
@@ -83,6 +114,9 @@ run.py               starts the server and opens the browser
 app/server.py        web API
 app/downloader.py    download queue built on yt-dlp
 app/instagram.py     Instagram link handling, built on gallery-dl
+app/mobile_server.py the same web API without FastAPI, used by the Android app
+app/mobile_boot.py   starts the engine on Android
+android/             the Android app: Java shell, build files, payload script
 app/static/          the dashboard (HTML, CSS, JavaScript)
 data/                saved settings and download history
 ```

@@ -220,6 +220,25 @@ code {
 .empty strong { color: var(--text-2); font-size: 15px; }
 .empty span { font-size: 13.5px; }
 
+/* ------------------------------------------------------------------ platform switches and banner */
+
+.android-only { display: none !important; }
+.is-android .android-only { display: inline-flex !important; }
+.is-android .desktop-only { display: none !important; }
+
+.banner {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 18px; padding: 12px 16px;
+  border-radius: var(--radius-sm); border: 1px solid var(--bad); background: var(--bad-soft);
+  color: var(--text); font-size: 14px; overflow-wrap: anywhere;
+}
+.banner.loading { border-color: var(--border-strong); background: var(--surface-2); }
+.banner.loading::before {
+  content: ""; width: 16px; height: 16px; flex: none; border-radius: 50%;
+  border: 2.5px solid var(--border-strong); border-top-color: var(--accent);
+  animation: spin 0.7s linear infinite;
+}
+#engineDetail.trace { white-space: pre-wrap; font: 12px ui-monospace, Consolas, monospace; color: var(--bad); display: block; }
+
 /* ------------------------------------------------------------------ stats */
 
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px; }
@@ -303,6 +322,34 @@ code {
 .pv-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: auto; }
 .check { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--text-2); cursor: pointer; user-select: none; }
 .check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; cursor: pointer; }
+
+/* details panel */
+.pv-info { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 14px; }
+.info-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.info-top h3 { margin: 0; font-size: 16px; letter-spacing: -0.01em; }
+.facts { margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.facts div { min-width: 0; padding: 9px 12px; border-radius: 10px; background: var(--surface-2); }
+.facts dt { font-size: 11.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
+.facts dd { margin: 2px 0 0; font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.facts a, .info-text a { color: var(--info); text-decoration: none; }
+.facts a:hover, .info-text a:hover { text-decoration: underline; }
+.info-block { display: flex; flex-direction: column; gap: 8px; }
+.info-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.info-head h4 { margin: 0; font-size: 14px; }
+.info-head h4 small { margin-left: 4px; font-size: 12px; font-weight: 600; color: var(--text-3); }
+.info-head .chip-btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; }
+.info-head .chip-btn svg { width: 14px; height: 14px; }
+.info-text {
+  max-height: 260px; overflow-y: auto; padding: 12px 14px; border-radius: var(--radius-sm);
+  background: var(--bg-2); border: 1px solid var(--border);
+  font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2);
+}
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { padding: 4px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: var(--surface-2); color: var(--text-2); overflow-wrap: anywhere; }
+.chip.hash { background: var(--info-soft); color: var(--info); }
+.chapters { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13.5px; }
+.chapters li { display: flex; gap: 12px; color: var(--text-2); }
+.chapters span { min-width: 52px; font-variant-numeric: tabular-nums; color: var(--text-3); }
 
 .pl-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 18px 0 10px; padding-top: 16px; border-top: 1px solid var(--border); }
 .pl-tools .search { flex: 1; min-width: 180px; }
@@ -501,6 +548,9 @@ code {
   .pl-row img { width: 64px; }
   .pl-num { display: none; }
   .lib-row { grid-template-columns: 40px 1fr auto; }
+  .facts { grid-template-columns: 1fr 1fr; gap: 6px; }
+  .facts div { padding: 8px 10px; }
+  .info-text { max-height: 220px; }
   .lib-info { display: none; }
   .player { left: 10px; right: 10px; bottom: 70px; flex-wrap: wrap; }
   .player-info { flex: 1 1 100%; }
